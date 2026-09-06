@@ -47,7 +47,7 @@ public class WorkflowOrchestrator
 	/// The max amount of time to wait for a single thread to become active.
 	/// If all threads are idle for this amount of time (or higher), then the
 	/// application will shutdown.
-	protected final long maxIdleThreadTimeout = 20000 ;
+	protected final long maxIdleThreadTimeout = 30000 ;
 	protected int numOCRThreads = 4 ;
 	protected int numTranscribeThreads = 0 ;
 	protected boolean doExtractOnly = false ;

@@ -5,6 +5,10 @@ import java.util.logging.Logger;
 
 import com.mongodb.client.MongoCollection;
 
+/**
+ * Deprecated: seconv can now read the dvd files directly and create SRT files.
+ * This finally gets rid of whisperx.
+ */
 public class WorkflowStageThread_SubtitleTranscribe extends WorkflowStageThread
 {
 	protected transient MongoCollection< JobRecord_FileNameWithPath > createSRTWithTranscribeCollection = null ;

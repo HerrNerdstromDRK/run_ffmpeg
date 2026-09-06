@@ -77,7 +77,7 @@ public class Subtitles_LoadDatabase
 //		foldersToExtractAndConvert.add( "E:\\To_OCR" ) ;
 //		foldersToExtractAndConvert.add( Common.getPathToTVShows() ) ;
 //		foldersToExtractAndConvert.add( Common.getPathToMovies() ) ;
-		foldersToExtractAndConvert.add( Common.getPathToOCR() ) ;
+//		foldersToExtractAndConvert.add( Common.getPathToOCR() ) ;
 		//		foldersToExtractAndConvert.add( Common.getPathToStaging() ) ;
 		//		foldersToExtractAndConvert.add( "C:\\Temp" ) ;
 		//		foldersToExtractAndConvert.add( "\\\\skywalker\\Media\\TV_Shows\\A Pup Named Scooby-Doo (1988) {tvdb-73546}" ) ;
@@ -156,7 +156,7 @@ public class Subtitles_LoadDatabase
 		// not searching for two periods in the first instance will create false matches.
 		String matchPatternString = quotedVideoFileNameWithoutExtensionOrDot + "\\." ;
 		if( searchForTwoPeriods ) matchPatternString += ".*\\." ;
-		matchPatternString += extensionToMatch ;
+		matchPatternString += extensionToMatch + "$" ;
 		final Pattern matchPattern = Pattern.compile( matchPatternString ) ;
 		
 		List< File > matchingFiles = common.getFilesInDirectoryByRegex( videoFile.getParentFile(), matchPattern ) ;
