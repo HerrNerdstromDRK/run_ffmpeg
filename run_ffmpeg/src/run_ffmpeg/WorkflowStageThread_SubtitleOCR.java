@@ -55,6 +55,9 @@ public class WorkflowStageThread_SubtitleOCR extends WorkflowStageThread
 		if( outputFile.exists() )
 		{
 			log.warning( "OCR output file already exists: " + outputFileName ) ;
+			
+			// Since the srt file already exists, no need to keep the .sup files.
+			fileToOCR.delete() ;
 			setWorkInProgress( false ) ;
 			return true ;
 		}
@@ -100,10 +103,10 @@ public class WorkflowStageThread_SubtitleOCR extends WorkflowStageThread
 			log.warning( getName() + " OCR failed for input file: " + fileToOCR.getAbsolutePath() ) ;
 		}
 
-		if( outputFile.getAbsolutePath().endsWith( ".sup" ) )
+		if( fileToOCR.getAbsolutePath().endsWith( ".sup" ) )
 		{
 			// Only delete the output file if it was a sup file
-			outputFile.delete() ;
+			fileToOCR.delete() ;
 		}
 
 		setWorkInProgress( false ) ;
