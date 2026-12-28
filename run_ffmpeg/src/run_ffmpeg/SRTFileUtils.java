@@ -15,13 +15,26 @@ import org.apache.commons.lang3.tuple.Pair;
 import run_ffmpeg.ffmpeg.FFmpeg_ProbeResult;
 
 /**
- * A set of utility methods for SubRip subtitle files.
+ * A set of utility methods for reading, comparing and creating SubRip (.srt) subtitle files.
+ *
+ * <p>Supported workflows:</p>
+ * <ul>
+ * <li>Subtitles: the writeEmptySRTFile() methods create the "Empty" marker used by the extract and OCR stages and by
+ *  PruneSmallSUPFiles.</li>
+ * <li>Episode renaming: RenameEpisodesBySRT uses the read and normalize methods to compare subtitle text.</li>
+ * </ul>
  */
 public class SRTFileUtils
 {
+	/// Logger shared with the caller.
 	protected Logger log = null ;
+	/// Shared helper object. Kept for subclasses; not used directly by this class.
 	protected Common common = null ;
 
+	/**
+	 * @param log Logger to share.
+	 * @param common Shared helper object.
+	 */
 	public SRTFileUtils( Logger log, Common common )
 	{
 		this.log = log ;
@@ -29,9 +42,9 @@ public class SRTFileUtils
 	}
 
 	/**
-	 * Return the first numMinutes of the srt file. To retrieve the entire file, set numMinutes to -1 (or use readSRTFile()).
-	 * @param inputFile
-	 * @param numMinutes
+	 * Return the text, without numbers or times, of the first numMinutes of the srt file.
+	 * @param inputFile The srt file, which must exist.
+	 * @param numMinutes The number of minutes to read, or -1 for the entire file (or use readSRTFile()).
 	 * @return The text associated with the first numMinutes minutes of the srt file or null if a problem occurs.
 	 */
 	public String getFirstMinutesOfSRTFile( final File inputFile, final int numMinutes )
@@ -64,6 +77,7 @@ public class SRTFileUtils
 				// The following takes place between 5 a.m. // subtitle text
 
 				// Check for subtitle number
+				// A subtitle's own text is consumed by the inner loop below, so an integer here should be a segment number.
 				if( Common.isInteger( line.trim() ) )
 				{
 					// Got the beginning of a segment
@@ -85,7 +99,7 @@ public class SRTFileUtils
 						}
 						else
 						{
-							// If the subtitle starts after two minutes, we can stop processing
+							// Segments are in time order, so nothing after this one can be within the first N minutes.
 							break ; 
 						} // if( startTimeMillis < 2min )
 					} // if( timecodeLine != null )
@@ -102,8 +116,8 @@ public class SRTFileUtils
 
 	/**
 	 * Read the input file into memory using the srt parser and normalize it.
-	 * @param inputFiles
-	 * @return
+	 * @param inputFile The srt file.
+	 * @return The normalized text. If the file cannot be read, normalizeSRTData() receives null and fails.
 	 */
 	public String readAndNormalizeSRTFile( final File inputFile )
 	{
@@ -117,9 +131,8 @@ public class SRTFileUtils
 
 	/**
 	 * Read each of the input files into memory using the srt parser and normalize it.
-	 * Return a list of Pairs of the form < srtFile, normalizedSRTFileData >.
-	 * @param inputFiles
-	 * @return
+	 * @param inputFiles The srt files. Files that cause an exception are logged and left out of the result.
+	 * @return A list of Pairs of the form (srtFile, normalizedSRTFileData).
 	 */
 	public List< Pair< File, String > > readAndNormalizeSRTFiles( final List< File > inputFiles )
 	{
@@ -146,8 +159,8 @@ public class SRTFileUtils
 
 	/**
 	 * Read the input file into memory using the srt parser.
-	 * @param inputFiles
-	 * @return
+	 * @param inputFile The srt file.
+	 * @return The text of the whole file, or null if a problem occurs.
 	 */
 	public String readSRTFile( final File inputFile )
 	{
@@ -160,9 +173,8 @@ public class SRTFileUtils
 	
 	/**
 	 * Read each of the input files into memory using the srt parser.
-	 * Return a list of Pairs of the form < srtFile, srtData >.
-	 * @param inputFiles
-	 * @return
+	 * @param inputFiles The srt files.
+	 * @return A list of Pairs of the form (srtFile, srtData). The data is null for a file that could not be read.
 	 */
 	public List< Pair< File, String > > readSRTFiles( final List< File > inputFiles )
 	{
@@ -185,15 +197,16 @@ public class SRTFileUtils
 	}
 
 	/**
-	 * Strip the input data of common punctuation and other subtitle markings to make comparisons between srt files of
-	 *  different origins more accurate.
-	 * @param inputSRTData
-	 * @return
+	 * Strip the input data of common subtitle markings, letter case and extra spaces to make comparisons between srt
+	 *  files of different origins more accurate.
+	 * @param inputSRTData The text to normalize.
+	 * @return The normalized text.
 	 */
 	public String normalizeSRTData( final String inputSRTData )
 	{
 		assert( inputSRTData != null ) ;
 		
+		// NOTE: replace() takes plain text, not a regex, so text in [brackets] is not actually removed here.
 		String normalizedSRTData = inputSRTData.replace( "<i>", "" ).replace( "</i>", "" ).replace( "\\[.*\\]", "" ).toLowerCase() ;
 		normalizedSRTData = StringUtils.normalizeSpace( normalizedSRTData ) ;
 		return normalizedSRTData ;
@@ -201,8 +214,8 @@ public class SRTFileUtils
 
 	/**
 	 * Parse a timecode string of the format: 00:00:03,437 and return the time in milliseconds.
-	 * @param timecode
-	 * @return
+	 * @param timecode The timecode; hours:minutes:seconds,milliseconds.
+	 * @return The time in milliseconds.
 	 */
 	protected long parseTimecode( final String timecode )
 	{
@@ -221,6 +234,10 @@ public class SRTFileUtils
 				milliseconds ;
 	}
 	
+	/**
+	 * Write an empty marker for a video, named "name.en.srt" and placed beside it.
+	 * @param probeResult Describes the video.
+	 */
 	public void writeEmptySRTFile( final FFmpeg_ProbeResult probeResult )
 	{
 		assert( probeResult != null ) ;
@@ -232,6 +249,12 @@ public class SRTFileUtils
 		writeEmptySRTFile( srtOutputFile ) ;
 	}
 
+	/**
+	 * Write a marker srt file whose only subtitle is the word "Empty", shown for one second. It is a valid srt file, and
+	 *  its presence tells the workflow that there is nothing left to do for that subtitle.
+	 * This overwrites outputFile if it exists, and does so even in test mode.
+	 * @param outputFile The srt file to write.
+	 */
 	public void writeEmptySRTFile( final File outputFile )
 	{
 		assert( outputFile != null ) ;
@@ -251,6 +274,10 @@ public class SRTFileUtils
 		}
 	}
 	
+	/**
+	 * Same as the File form of this method.
+	 * @param outputFileNameWithPath Full path of the srt file to write.
+	 */
 	public void writeEmptySRTFile( final String outputFileNameWithPath )
 	{
 		assert( outputFileNameWithPath != null ) ;

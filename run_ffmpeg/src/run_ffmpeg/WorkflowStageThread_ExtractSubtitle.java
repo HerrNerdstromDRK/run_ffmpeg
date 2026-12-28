@@ -19,45 +19,72 @@ import run_ffmpeg.ffmpeg.FFmpeg_ProbeResult;
 import run_ffmpeg.ffmpeg.FFmpeg_Stream;
 
 /**
- * This thread will continually read filenames from the extractSubtitleCollection and extract a subtitle from each. If necessary, it will
- *  create a .wav file. It will then place the output file into either transcribe or OCR collection, if necessary, for follow-on processing.
+ * Extract stage: copies the English subtitle streams out of a video file into separate files beside it.
+ *
+ * <p>Supported workflow: subtitles (first stage).</p>
+ * <pre>
+ * Input queue:  action_extractsubtitle (video files, filled by Subtitles_LoadDatabase)
+ * Output queue: action_createsrtswithocr (.sup files only) or
+ *               action_createsrtswithtranscribe (the video itself, if it has no usable subtitles)
+ * </pre>
+ *
+ * <p>What happens to a video depends on its streams:</p>
+ * <ul>
+ * <li>PGS or HDMV text subtitles: written as .sup and queued for OCR.</li>
+ * <li>SubRip or mov_text subtitles: written directly as .srt; already text, so the job is complete.</li>
+ * <li>No extractable English subtitles (including DVD/VobSub subtitles): the video is queued for transcription.</li>
+ * <li>No audio: an "Empty" .srt marker is written so the file is not considered again.</li>
+ * <li>Already has subtitle files: skipped.</li>
+ * </ul>
+ *
+ * <p>Output names, where N is the stream index in the video: the first stream becomes "Movie (2009).en.sup" (or .srt),
+ *  and each later one "Movie (2009).en.N.sup".</p>
+ *
+ * <p>The video itself is only ever read. It must never be added to the OCR queue, because the OCR stage deletes its
+ *  input file when it finishes. The transcribe queue is the one for videos; that stage never deletes its input.</p>
  */
 public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 {
 	/// Pull jobs from the extractSubtitleCollection
 	protected transient MongoCollection< JobRecord_FileNameWithPath > extractSubtitleCollection = null ;
 
-	/// Push transcribe jobs to the createSRTWithAICollection
+	/// Push transcribe jobs here for videos that have audio but no subtitles that can be extracted.
 	protected transient MongoCollection< JobRecord_FileNameWithPath > createSRTWithTranscribeCollection = null ;
 
 	/// Push OCR jobs here for .sup files that are created as a result of extracting PGS subtitles.
 	protected transient MongoCollection< JobRecord_FileNameWithPath > createSRTWithOCRCollection = null ;
 
-	/// All FFmpeg_ProbeResults currently known, sorted by the absolute path.
-	/// Will be used to determine what type of streams exist in those files available via the database and shorten the time
-	///  necessary to process those files.
+	/// All FFmpeg_ProbeResults known when this thread was created, keyed by absolute path.
+	/// Saves running ffprobe for files that ProbeDirectories has already examined. Each extract thread has its own copy,
+	///  and it is never refreshed.
 	protected Map< String, FFmpeg_ProbeResult > allProbeInfoInstances = null ;
 
-	/// The drive prefix for this object to process. Loosely assigned as one extract thread per drive.
-	/// "" means the object will service all drive prefixes.
+	/// Only take jobs whose path matches this prefix, normally one extract thread per drive.
+	/// "" means the object will service all drive prefixes. Used as part of a regular expression, see doAction().
 	protected String drivePrefix = "" ;
 	
+	/// The codec_type that ffprobe reports for a subtitle stream. The names below are ffprobe codec_name values.
 	static final String codecTypeSubTitleNameString = "subtitle" ;
+	/// Blu-ray subtitles, stored as images. Extracted as .sup and needs OCR.
 	static final String codecNameSubTitlePGSString = "hdmv_pgs_subtitle" ; // pgs image format; subtitle edit does a decent job of OCR
+	/// Blu-ray text subtitles. Extracted as .sup and sent through OCR like PGS.
 	static final String codecNameSubtitleHDMVString = "hdmv_text_subtitle" ; // outputs as .sup and can process like pgs
+	/// SubRip text subtitles. Extracted directly as .srt.
 	static final String codecNameSubTitleSRTString = "subrip" ; // srt files
+	/// DVD (VobSub) subtitles, stored as images. Not in extractableSubTitleCodecNames, so these are never extracted.
 	static final String codecNameSubTitleDVDSubString = "dvd_subtitle" ; // vob sub image format; need to use other means (AI?); subtitle edit does a poor job of OCR
+	/// Text subtitles used in .mp4 files. Converted to .srt.
 	static final String codecNameSubtitleMovText = "mov_text" ; // also shows as Timed Text in mp4 files.
 
-	/// Identify the allowable languages for subtitles.
+	/// The language tags accepted for subtitles. A stream with no language tag is also accepted.
 	static final String[] allowableSubTitleLanguages =
 		{
 				"eng",
 				"en"
 		} ;
 
-	/// The subtitle codec names to be extracted.
-	/// This will mostly be used when selecting which streams to extract as separate files.
+	/// The subtitle codec names to be extracted. A codec added here also needs a case in
+	///  buildFFmpegSubTitleExtractionOptionsString() to choose its output format.
 	static final String[] extractableSubTitleCodecNames =
 		{
 				codecNameSubTitlePGSString,
@@ -66,6 +93,13 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 				codecNameSubtitleHDMVString
 		} ;
 
+	/**
+	 * Create the stage and load all known probe results, which can take a while for a large library.
+	 * @param threadName Name to use in log messages.
+	 * @param log Logger to share.
+	 * @param common Shared helper object.
+	 * @param masMDB Shared database connection.
+	 */
 	public WorkflowStageThread_ExtractSubtitle( final String threadName, Logger log, Common common, MoviesAndShowsMongoDB masMDB )
 	{
 		super( threadName, log, common, masMDB ) ;
@@ -73,13 +107,16 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		initObject() ;
 	}
 
+	/**
+	 * Connect to the job queues and load the probe results into memory.
+	 */
 	private void initObject()
 	{
 		// Pull jobs from the extractSubtitleCollection
 		extractSubtitleCollection = masMDB.getAction_ExtractSubtitleCollection() ;
 		log.info( "Extract subtitle database has " + extractSubtitleCollection.countDocuments() + " object(s) currently loaded." ) ;
 
-		// Push .wav files into the AI transcribe collection
+		// Push videos without usable subtitles into the transcribe collection
 		createSRTWithTranscribeCollection = masMDB.getAction_CreateSRTsWithTranscribeCollection() ;
 		log.fine( "AI database has " + createSRTWithTranscribeCollection.countDocuments() + " object(s) currently loaded." ) ;
 
@@ -101,8 +138,8 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 	}
 
 	/**
-	 * Override this method. This method performs the work intended for subclass instances of this class.
-	 * @return true if work completed false if no work completed.
+	 * Take one job for this thread's drive from the extract queue and process it.
+	 * @return true if a job was taken, whatever its outcome; false if there was nothing for this thread to do.
 	 */
 	public boolean doAction()
 	{
@@ -113,8 +150,11 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		}
 		
 		// Find the next job with the matching prefix.
+		// The prefix is not escaped, so the backslash in "C:\" escapes the "." that follows it. It still selects the right
+		// jobs because MongoDB matches the expression anywhere in the path.
 		final Pattern prefixPattern = Pattern.compile( getDrivePrefix() + ".*" ) ;
 		final Bson prefixBsonFilter = Filters.regex( "fileNameWithPath", prefixPattern ) ;
+		// Find and remove in one atomic step, so no other thread or computer can take the same job.
 		final JobRecord_FileNameWithPath fileNameWithPathToExtract = extractSubtitleCollection.findOneAndDelete( prefixBsonFilter ) ;
 			
 		if( null == fileNameWithPathToExtract )
@@ -135,13 +175,11 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 	}
 
 	/**
-	 * This is a subordinate method to help build the overall extract ffmpeg command.
-	 * Build the command *option* string to extract subtitles from the given probeResult file.
-	 * If no subtitles can be extracted (typically no pgs or srt streams), then return an empty structure.
-	 * @param probeResult
-	 * @param theFile
-	 * @param supFiles
-	 * @return
+	 * Build the part of the ffmpeg command that selects each subtitle stream and names its output file.
+	 * The rest of the command ("ffmpeg -i ...") is built by extractSubtitlesFromFile().
+	 * @param probeResult Describes the video and its streams.
+	 * @param supFiles Output parameter: each .sup file that ffmpeg will create is added to this list.
+	 * @return The ffmpeg options; empty if the file has no subtitle stream that can be extracted.
 	 */
 	public ImmutableList.Builder< String > buildFFmpegSubTitleExtractionOptionsString( FFmpeg_ProbeResult probeResult, final List< File > supFiles )
 	{
@@ -167,6 +205,8 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 			// TEST: Looking for a way to determine if the file has a valid subtitle stream
 			// Trying by checking if this subtitle stream has a tag named "NUMBER_OF_BYTES-eng" and its value is at least 250
 			// -- lowest I've seen for a valid subtitle stream is 30025
+			// NUMBER_OF_BYTES-eng is only present in some files. Without it, the stream is extracted and any .sup file that turns
+			// out to be too small is removed afterwards by PruneSmallSUPFiles.
 			Map< String, String > tags = stStream.tags ;
 			if( !tags.isEmpty() )
 			{
@@ -192,10 +232,9 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 			//			}
 			final int streamIndex = stStream.index ;
 
-			// So far, I know of two subtitle types I can work with: pgs and srt
 			// -map 0:$streamNumber -c:s copy "$supFileName"
 
-			// Found PGS or SRT stream
+			// Select the stream by its index within the whole file: -map 0:$streamIndex -c:s copy "$outputFileName"
 			ffmpegOptionsCommandString.add( "-map", "0:" + streamIndex ) ;
 
 			// Create the output filename
@@ -223,17 +262,20 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 				}
 			}
 
+			// Choose the output format. Only the .sup results are recorded, because only images need OCR.
 			if( stStream.codec_name.equals( codecNameSubTitlePGSString ) || stStream.codec_name.equals( codecNameSubtitleHDMVString ))
 			{
 				outputFileNameWithPath += ".sup" ;
 				supFiles.add( new File( outputFileNameWithPath ) ) ;
 				ffmpegOptionsCommandString.add( "-c:s", "copy", outputFileNameWithPath ) ;
 			}
+			// Already SubRip text: copy it unchanged.
 			else if( stStream.codec_name.equals( codecNameSubTitleSRTString ) )
 			{
 				outputFileNameWithPath += ".srt" ;
 				ffmpegOptionsCommandString.add( "-c:s", "copy", outputFileNameWithPath ) ;
 			}
+			// Text in an mp4-specific format: ffmpeg converts it to SubRip.
 			else if( stStream.codec_name.equals( codecNameSubtitleMovText ) )
 			{
 				outputFileNameWithPath += ".srt" ;
@@ -246,8 +288,9 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 	}
 
 	/**
-	 * Extract subtitles from this file and then add any OCR or transcribe work to the database to be handled by distributed workers.
-	 * @param inputFile
+	 * Extract the subtitles from one video and queue any resulting .sup files for OCR.
+	 * Failures are logged and the job is not requeued.
+	 * @param inputFile The video file. Never modified, moved or deleted.
 	 */
 	protected void extractSubtitlesFromFile( final File inputFile )
 	{
@@ -256,9 +299,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 			return ;
 		}
 
+		// The loader already checked this, but the same file may be queued twice or have been handled since then.
 		if( Subtitles_LoadDatabase.subtitlesAlreadyExtracted( log, inputFile ) )
 		{
-			// Has srt/sup/wav files already -- nothing to extract.
+			// Has srt/sup files already -- nothing to extract.
 			return ;
 		}
 
@@ -290,27 +334,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		// If subTitleExtractionOptionsString is empty, then no usable subtitle streams were found
 		if( subTitleExtractionOptionsString.build().isEmpty() )
 		{
-			// No usable streams found, so there is nothing to extract and nothing to OCR.
+			// No usable streams found, so there is nothing to extract and nothing to OCR. Create the subtitles from the audio.
 			// Never add the video file itself to the OCR queue: that queue is for extracted .sup files only.
-			log.info( "No extractable subtitle streams, skipping file: " + inputFile.getAbsolutePath() ) ;
-
-			// Extract the first audio stream as a wav file and schedule a whisperX transcription of it.
-//			log.info( " Extracting audio for file " + inputFile.getAbsolutePath() ) ;
-//
-//			final String wavFileNameWithPath = Common.replaceExtension( inputFile.getAbsolutePath(), "wav" ) ;
-//			final File wavFile = new File( wavFileNameWithPath ) ;
-//
-//			// Only make the wav file if it is absent.
-//			// Pass -1 for the duration hours/mins/secs to extract the entire audio stream.
-//			if( !wavFile.exists() && !common.extractAudioFromAVFile( inputFile, wavFile, 0, 0, 0, -1, -1, -1 ) )
-//			{
-//				log.warning( " Failed to make wav file: " + wavFile.getAbsolutePath() ) ;
-//				return ;
-//			}
-//
-//			// wav file exists, either through extracting here or finding in the directory
-//			// Either way, add it to the return list.
-//			addToDatabase_Transcribe( wavFile ) ;
+			log.info( "No extractable subtitle streams, queueing for transcription: " + inputFile.getAbsolutePath() ) ;
+			addToDatabase_Transcribe( inputFile ) ;
 			return ;
 		}
 		// PC: subtitle options string is non-empty and the inputFile has at least one valid subtitle stream that
@@ -319,7 +346,9 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		// Build the ffmpeg command
 		ImmutableList.Builder< String > ffmpegSubTitleExtractCommand = new ImmutableList.Builder<String>() ;
 		ffmpegSubTitleExtractCommand.add( common.getPathToFFmpeg() ) ;
+		// -y overwrites existing output without asking. The outputs are only the .en*.sup/.en*.srt files named above.
 		ffmpegSubTitleExtractCommand.add( "-y" ) ;
+		// Read further into the file than ffmpeg's default, because the first subtitle may appear long after the start.
 		ffmpegSubTitleExtractCommand.add( "-analyzeduration", Common.getAnalyzeDurationString() ) ;
 		ffmpegSubTitleExtractCommand.add( "-probesize", Common.getProbeSizeString() ) ;
 		ffmpegSubTitleExtractCommand.add( "-i", inputFile.getAbsolutePath() ) ;
@@ -336,6 +365,7 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 			// Prune the current folder for small sup files.
 			PruneSmallSUPFiles pssf = new PruneSmallSUPFiles() ;
 			//			final File regularFile = new File( inputFile.getAbsolutePath() ) ;
+			// This checks every .sup file in the folder and its subfolders, not only the ones just created.
 			pssf.pruneFolder( inputFile.getParent() ) ;
 
 			// Now pass any remaining sup files to the pipeline for OCR.
@@ -353,11 +383,14 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 				}
 			}
 
-			// The addFilesToPipeline() method will handle a null pipeline.
 			addToDatabase_OCR( remainingSupFiles ) ;
 		}
 	}
 
+	/**
+	 * Queue one file for OCR.
+	 * @param fileToOCR Must be a .sup file; the OCR stage refuses anything else.
+	 */
 	public void addToDatabase_OCR( final File fileToOCR )
 	{
 		assert( fileToOCR != null ) ;
@@ -365,6 +398,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		createSRTWithOCRCollection.insertOne( new JobRecord_FileNameWithPath( fileToOCR ) ) ;
 	}
 
+	/**
+	 * Queue several files for OCR. Does nothing if the list is empty, because insertMany() rejects an empty list.
+	 * @param filesToOCR Must all be .sup files; the OCR stage refuses anything else.
+	 */
 	public void addToDatabase_OCR( final List< File > filesToOCR )
 	{
 		assert( filesToOCR != null ) ;
@@ -379,13 +416,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		}
 	}
 
-	public void addToDatabase_Transcribe( final String fileNameWithPath )
-	{
-		assert( fileNameWithPath != null ) ;
-
-		createSRTWithTranscribeCollection.insertOne( new JobRecord_FileNameWithPath( fileNameWithPath ) ) ;
-	}
-	
+	/**
+	 * Queue one video for transcription.
+	 * @param fileToTranscribe The video file; the transcribe stage refuses anything else.
+	 */
 	public void addToDatabase_Transcribe( final File fileToTranscribe )
 	{
 		assert( fileToTranscribe != null ) ;
@@ -394,11 +428,9 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 	}
 
 	/**
-	 * Walk through the list of streams, find and return the subtitle streams that can be extracted.
-	 * These are generally the PGS and SRT streams, and in English only.
-	 * Will always return a non-null list, although it may be empty.
-	 * @param probeResult
-	 * @return
+	 * Find the subtitle streams that can be extracted: a supported codec, and in English or with no language tag.
+	 * @param probeResult Describes the video and its streams.
+	 * @return A non-null list, although it may be empty.
 	 */
 	public List< FFmpeg_Stream > findExtractableSubTitleStreams( FFmpeg_ProbeResult probeResult )
 	{
@@ -439,22 +471,21 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		return extractableSubTitleStreams ;
 	}
 
-	/// File name to which to log activities for this application.
-	//	private static final String logFileName = "workflowstagethread_extract_subtitle.txt" ;
 	
-	/// If the file by the given name is present, stop this processing at the
-	/// next iteration of the main loop.
-	//	private static final String stopFileName = "C:\\Temp\\stop_workflowstatethread_extract_subtitle.txt" ;
 	
+	/**
+	 * @return The drive prefix whose jobs this thread processes.
+	 */
 	public String getDrivePrefix()
 	{
 		return drivePrefix ;
 	}
 
 	/**
-	 * Return an FFmpeg_ProbeResult for this file. If not found in the database, it will be probed but not stored in the database.
-	 * @param inputFile
-	 * @return FFmpeg_ProbeResult for the given inputFile or null if ffprobe fails.
+	 * Return the stream information for a file, from memory if known or else by running ffprobe.
+	 * A new probe result is not saved to the database.
+	 * @param inputFile The video file.
+	 * @return The probe result, or null if ffprobe fails.
 	 */
 	public FFmpeg_ProbeResult getProbeResult( final File inputFile )
 	{
@@ -468,6 +499,9 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		return theProbeResult ;
 	}
 
+	/**
+	 * @return The number of extract jobs waiting, for all drives.
+	 */
 	@Override
 	public String getUpdateString()
 	{
@@ -475,9 +509,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 	}
 
 	/**
-	 * Find srt files that match the inputFile.
-	 * @param inputFile
-	 * @return
+	 * Check for .srt files belonging to a video, such as "name.en.srt" or "name.en.3.srt".
+	 * Not currently called by this stage, which uses Subtitles_LoadDatabase.subtitlesAlreadyExtracted() instead.
+	 * @param inputFile The video file.
+	 * @return true if at least one matching .srt file exists.
 	 */
 	public boolean hasMatchingSRTFiles( final File inputFile )
 	{
@@ -499,6 +534,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		return false ;
 	}
 
+	/**
+	 * @param audioLanguage The language tag of a subtitle stream (despite the parameter name).
+	 * @return true if the language is one of allowableSubTitleLanguages, ignoring case.
+	 */
 	public static boolean isAllowableSubTitleLanguage( final String audioLanguage )
 	{
 		for( String allowableLanguage : allowableSubTitleLanguages )
@@ -513,6 +552,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		return false ;
 	}
 
+	/**
+	 * @param stCodeName The ffprobe codec_name of a subtitle stream.
+	 * @return true if the codec is one of extractableSubTitleCodecNames, ignoring case.
+	 */
 	public static boolean isExtractableSubTitleCodecName( final String stCodeName )
 	{
 		for( String allowableCodecName : extractableSubTitleCodecNames )
@@ -527,6 +570,9 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		return false ;
 	}
 
+	/**
+	 * @param drivePrefix The drive prefix whose jobs this thread should process, such as "C:\", or ".*" for all.
+	 */
 	public void setDrivePrefix( String drivePrefix )
 	{
 		this.drivePrefix = drivePrefix ;

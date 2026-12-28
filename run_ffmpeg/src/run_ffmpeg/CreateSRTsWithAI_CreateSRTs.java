@@ -1,10 +1,14 @@
 package run_ffmpeg;
 
-import java.io.File;
 import java.util.logging.Logger;
 
-import com.mongodb.client.MongoCollection;
-
+/**
+ * Runs only the transcribe stage: works through the transcribe queue, then exits. Use this to transcribe without running
+ *  the rest of the workflow. Close any other program that needs the graphics card, such as llama-server, first.
+ *
+ * <p>Supported workflow: transcription. The work itself is done by WorkflowStageThread_SubtitleTranscribe, called
+ *  directly rather than as a thread.</p>
+ */
 public class CreateSRTsWithAI_CreateSRTs
 {
 	/// Setup the logging subsystem
@@ -31,51 +35,25 @@ public class CreateSRTsWithAI_CreateSRTs
 		(new CreateSRTsWithAI_CreateSRTs()).execute() ;
 	}
 	
+	/**
+	 * Transcribe every video in the queue. Stops early, after the current video, if the stop file appears.
+	 */
 	public void execute()
 	{
-		MongoCollection< JobRecord_FileNameWithPath > createSRTsHandle = masMDB.getAction_CreateSRTsWithTranscribeCollection() ;
-		
-		while( shouldKeepRunning() )
+		// Check before taking any job, because a job is removed from the queue as soon as it is taken.
+		if( !(new WhisperCPP( log, common )).isInstalled() )
 		{
-			final JobRecord_FileNameWithPath jobRecord = createSRTsHandle.findOneAndDelete( null ) ;
-			if( null == jobRecord )
-			{
-				// No more work to do.
-				log.info( "Out of work to do." ) ;
-				break ;
-			}
-			
-			processWorkObject( jobRecord ) ;
-		}
-	}
-	
-	public void processWorkObject( final JobRecord_FileNameWithPath jobRecord )
-	{
-		assert( jobRecord != null ) ;
-		
-		final File inputFile = new File( jobRecord.getFileNameWithPath() ) ;
-		
-		// Steps:
-		// 1) Extract a .wav file for the given input file
-		// 2) Transcribe the .wav file
-		// 3) Move/delete the temporary files
-		
-		// 1) Extract a .wav file
-		final String wavOutputFileNameWithPath = Common.replaceExtension( inputFile.getAbsolutePath(), "wav" ) ;
-		final File wavOutputFile = new File( wavOutputFileNameWithPath ) ;
-		
-		log.info( "Extracting audio from " + inputFile.getAbsolutePath() + " to " + wavOutputFile.getAbsolutePath() ) ;
-		boolean extractAudioSuccess = common.extractAudioFromAVFile( inputFile, wavOutputFile ) ;
-		if( !extractAudioSuccess )
-		{
-			log.warning( "Failed to extract audio from " + inputFile.getAbsolutePath() + " to " + wavOutputFile.getAbsolutePath() ) ;
 			return ;
 		}
 
-		// 2) Transcribe
-		OpenAIWhisper whisper = new OpenAIWhisper( log, common ) ;
-		whisper.transcribeToSRT( wavOutputFile ) ;
-		// whisperFile should have the same semantic name as the original input file but ending with .srt
+		final WorkflowStageThread_SubtitleTranscribe transcribeStage = new WorkflowStageThread_SubtitleTranscribe(
+				"Transcribe", log, common, masMDB ) ;
+		transcribeStage.setName( "Transcribe" ) ;
+		while( shouldKeepRunning() && transcribeStage.doAction() )
+		{
+			// doAction() does the work, and returns false once the queue is empty.
+		}
+		log.info( "Done." ) ;
 	}
 	
 	public String getStopFileName()

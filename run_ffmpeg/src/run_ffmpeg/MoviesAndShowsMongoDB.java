@@ -30,9 +30,25 @@ import com.mongodb.MongoCredential;
 import com.mongodb.ServerAddress;  
 
 /**
- * Class that provides instances that interact with the MoviesAndShows database.
+ * Connects to the MoviesAndShows database and provides its collections.
  * This class provides basic login and interaction services, plus some larger
- * database functions, but generally does not manage the data in the database.
+ *  database functions, but generally does not manage the data in the database.
+ *
+ * <p>Supported workflows, by collection. The "action_" collections are job queues: a loader or stage inserts jobs, and
+ *  the consuming stage removes each one as it takes it.</p>
+ * <pre>
+ * Subtitles      action_extractsubtitle           videos to extract (Subtitles_LoadDatabase -> ExtractSubtitle)
+ *                action_createsrtswithocr         .sup files to OCR (ExtractSubtitle -> SubtitleOCR)
+ * Transcription  action_createsrtswithtranscribe  video files to transcribe
+ * Movie choice   action_makemoviechoice           movies awaiting a user's choice (UpdateNamesWithTMDB -> web app)
+ *                action_mademoviechoice           movies to rename (web app/UpdateNamesWithTMDB -> MadeMovieChoice)
+ * Upgrade        action_transcodemkvfiles         videos to transcode (UpgradeMKV_LoadDatabase -> UpgradeMKV_TranscodeFiles)
+ * Data           probeinfo                        ffprobe results, maintained by ProbeDirectories
+ *                hdmoviesandshows, sdmoviesandshows
+ * </pre>
+ *
+ * <p>Each instance opens its own connection, so share one instance within a program. The connection may be used by
+ *  several threads at the same time.</p>
  * @author Dan
  */
 public class MoviesAndShowsMongoDB
@@ -41,26 +57,38 @@ public class MoviesAndShowsMongoDB
 	private transient Logger log = null ;
 	//	private transient Common common = null ;
 
+	/// The connection to the server. Kept for the life of this object and never explicitly closed.
 	private com.mongodb.client.MongoClient persistentMongoClient = null ;
+	/// The MoviesAndShows database, configured to convert documents to and from Java objects.
 	private MongoDatabase persistentDatabaseHandle = null ;
+	/// The address of the database server on the local network.
 	private final String mongoDBHostName = "192.168.1.132" ;
+	/// The port of the database server; 27017 is MongoDB's default.
 	private final int mongoDBPortNumber = 27017 ;
+	/// The name of the database that holds every collection below.
 	private final String databaseName = "MoviesAndShows" ;
+	/// Results of ffprobe, one document per video file.
 	private final String probeInfoCollectionName = "probeinfo" ;
+	/// High definition files.
 	private final String hDMoviesAndShowsCollectionName = "hdmoviesandshows" ;
+	/// Standard definition files.
 	private final String sDMoviesAndShowsCollectionName = "sdmoviesandshows" ;
+	/// Movies awaiting a user's choice. The movie_choice web app uses the same name, so change both together.
 	private final String action_MakeMovieChoiceName = "action_makemoviechoice" ;
+	/// Queue of movies to rename. The movie_choice web app uses the same name, so change both together.
 	private final String action_MadeMovieChoiceName = "action_mademoviechoice" ;
+	/// Queue of videos to transcode.
 	private final String action_TranscodeMKVFilesInfoCollectionName = "action_transcodemkvfiles" ;
+	/// Queue of video files to transcribe.
 	private final String action_CreateSRTsWithTranscribe = "action_createsrtswithtranscribe" ;
+	/// Queue of .sup files that need OCR.
 	private final String action_CreateSRTsWithOCR = "action_createsrtswithocr" ;
+	/// Queue of videos whose subtitles need to be extracted.
 	private final String action_ExtractSubtitle = "action_extractsubtitle" ;
 
 	/// File name to which to log activities for this application.
 	static private final String logFileName = "log_movies_and_shows_mongodb.txt" ;
 
-	/// If the file by the given name is present, stop this processing at the
-	/// next iteration of the main loop.
 
 	/**
 	 * Create a new instance of this class.
@@ -72,12 +100,19 @@ public class MoviesAndShowsMongoDB
 		init() ;
 	}
 
+	/**
+	 * Same as the default constructor, but shares the caller's logger.
+	 * @param log Logger to share.
+	 */
 	public MoviesAndShowsMongoDB( Logger log )
 	{
 		this.log = log ;
 		init() ;
 	}
 
+	/**
+	 * Silence the database driver's own logging, then connect.
+	 */
 	private void init()
 	{
 		java.util.logging.Logger.getLogger( "org.mongodb.driver" ).setLevel( Level.SEVERE );
@@ -89,7 +124,7 @@ public class MoviesAndShowsMongoDB
 	/**
 	 * Return a handle to the logged in database.
 	 * If not already logged in, do so now.
-	 * @return
+	 * @return The database handle.
 	 */
 	public MongoDatabase getDatabase()
 	{
@@ -101,8 +136,8 @@ public class MoviesAndShowsMongoDB
 	}
 
 	/**
-	 * Login to the database and return the db instance.
-	 * @return
+	 * Connect to the database and store its handle. Does nothing if already connected.
+	 * The driver connects in the background, so an unreachable server is only reported when a collection is first used.
 	 */
 	private void loginAndConfigureDatabase()
 	{
@@ -121,11 +156,13 @@ public class MoviesAndShowsMongoDB
 		persistentMongoClient = MongoClients.create( settings ) ;
 
 		// Setup the providers for passing Plain Old Java Objects (POJOs) to and from the database
+		// Classes stored this way need a public default constructor and public fields or getters and setters.
 		CodecProvider pojoCodecProvider = PojoCodecProvider.builder().automatic( true ).build() ;
 		CodecRegistry pojoCodecRegistry = fromRegistries( getDefaultCodecRegistry(), fromProviders(pojoCodecProvider) ) ;
 
 		// Login to the database
 		//		MongoCredential credential = 
+		// NOTE: this credential is created and then discarded, so the connection is made without a login.
 		MongoCredential.createCredential("dan", "MoviesAndShows", "BqQyH2r5xJuNu2A".toCharArray()); 
 		log.fine( "Connected to the database successfully" );  
 
@@ -133,6 +170,9 @@ public class MoviesAndShowsMongoDB
 		persistentDatabaseHandle = persistentMongoClient.getDatabase( databaseName ).withCodecRegistry( pojoCodecRegistry ) ;
 	}
 
+	/**
+	 * @return The collection of high definition files.
+	 */
 	public MongoCollection< HDorSDFile > getHDMoviesAndShowsCollection()
 	{
 //		log.fine( "Getting HDMoviesAndShowsCollection" )  ;
@@ -141,12 +181,18 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete the collection of high definition files.
+	 */
 	public void dropHDMoviesAndShowCollection()
 	{
 		log.info( "Dropping HDMoviesAndShowsCollection" )  ;
 		getHDMoviesAndShowsCollection().drop() ;
 	}
 
+	/**
+	 * @return The collection of standard definition files.
+	 */
 	public MongoCollection< HDorSDFile > getSDMoviesAndShowsCollection()
 	{
 //		log.fine( "Getting SDMoviesAndShowsCollection" )  ;
@@ -155,12 +201,18 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete the collection of standard definition files.
+	 */
 	public void dropSDMoviesAndShowCollection()
 	{
 		log.info( "Dropping SDMoviesAndShowsCollection" )  ;
 		getSDMoviesAndShowsCollection().drop() ;
 	}
 
+	/**
+	 * @return The collection of ffprobe results, one document per video file.
+	 */
 	public MongoCollection< FFmpeg_ProbeResult > getProbeInfoCollection()
 	{	
 //		log.fine( "Getting probeInfoCollection" )  ;
@@ -169,16 +221,24 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete all ffprobe results. ProbeDirectories would have to examine every file again.
+	 */
 	public void dropProbeInfoCollection()
 	{
 		log.info( "Dropping probeInfoCollection" )  ;
 		getProbeInfoCollection().drop() ;
 	}
 	
+	/**
+	 * Read every ffprobe result into memory. See also loadProbeInfoMap(), which returns the same data by path.
+	 * @return A non-null list, although it may be empty.
+	 */
 	public List< FFmpeg_ProbeResult > getAllProbeInfoInstances()
 	{
 		List< FFmpeg_ProbeResult > allProbeInfoInstances = new ArrayList< FFmpeg_ProbeResult >() ;
 		
+		// ".*" matches every document.
 		Bson findFilesFilter = Filters.regex( "fileNameWithPath", ".*" ) ;
 		FindIterable< FFmpeg_ProbeResult > probeInfoFindResult = getProbeInfoCollection().find( findFilesFilter ) ;
 
@@ -193,6 +253,9 @@ public class MoviesAndShowsMongoDB
 		return allProbeInfoInstances ;
 	}
 
+	/**
+	 * @return The queue of videos to transcode.
+	 */
 	public MongoCollection< FFmpeg_ProbeResult > getAction_TranscodeMKVFileInfoCollection()
 	{	
 		log.fine( "Getting action_TranscodeMKVFilesInfoCollectionName" ) ;
@@ -202,12 +265,18 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete every job waiting to be transcoded.
+	 */
 	public void dropAction_TranscodeMKVFileInfoCollection()
 	{
 		log.info( "Dropping action_TranscodeMKVFilesInfoCollectionName" )  ;
 		getAction_TranscodeMKVFileInfoCollection().drop() ;
 	}
 	
+	/**
+	 * @return The queue of video files to transcribe.
+	 */
 	public MongoCollection< JobRecord_FileNameWithPath > getAction_CreateSRTsWithTranscribeCollection()
 	{	
 		log.fine( "Getting action_CreateSRTsWithTranscribe" ) ;
@@ -217,12 +286,19 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete every job waiting to be transcribed.
+	 */
 	public void dropAction_CreateSRTsWithTranscribeCollection()
 	{
 		log.info( "Dropping action_CreateSRTsWithAI" )  ;
 		getAction_CreateSRTsWithTranscribeCollection().drop() ;
 	}
 	
+	/**
+	 * NOTE: the log message in this method names the OCR queue by mistake; the collection returned is the correct one.
+	 * @return The queue of videos whose subtitles need to be extracted.
+	 */
 	public MongoCollection< JobRecord_FileNameWithPath > getAction_ExtractSubtitleCollection()
 	{	
 		log.fine( "Getting action_CreateSRTsWithOCR" ) ;
@@ -232,12 +308,18 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete every job waiting to be extracted.
+	 */
 	public void dropAction_ExtractSubtitleCollection()
 	{
 		log.info( "Dropping action_ExtractSubtitleCollection" )  ;
 		getAction_ExtractSubtitleCollection().drop() ;
 	}
 	
+	/**
+	 * @return The queue of .sup files that need OCR. Never add any other type of file.
+	 */
 	public MongoCollection< JobRecord_FileNameWithPath > getAction_CreateSRTsWithOCRCollection()
 	{	
 		log.fine( "Getting action_CreateSRTsWithOCR" ) ;
@@ -247,18 +329,27 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 
+	/**
+	 * Permanently delete every job waiting for OCR. The .sup files themselves are not affected.
+	 */
 	public void dropAction_CreateSRTsWithOCRCollection()
 	{
 		log.info( "Dropping action_CreateSRTsWithOCR" )  ;
 		getAction_CreateSRTsWithOCRCollection().drop() ;
 	}
 	
+	/**
+	 * Permanently delete every movie waiting for the user's choice.
+	 */
 	public void dropAction_MakeMovieChoiceColletion()
 	{
 		log.info( "Dropping action_MakeMovieChoiceColletion" )  ;
 		getAction_MakeMovieChoiceCollection().drop() ;
 	}
 	
+	/**
+	 * @return The movies waiting for the user to choose between possible matches in the movie_choice web app.
+	 */
 	public MongoCollection< JobRecord_MakeMovieChoice > getAction_MakeMovieChoiceCollection()
 	{	
 		log.fine( "Getting action_MakeMovieChoice" ) ;
@@ -268,12 +359,18 @@ public class MoviesAndShowsMongoDB
 		return theCollection ;
 	}
 	
+	/**
+	 * Permanently delete every movie waiting to be renamed.
+	 */
 	public void dropAction_MadeMovieChoiceColletion()
 	{
 		log.info( "Dropping action_MadeMovieChoiceColletion" )  ;
 		getAction_MadeMovieChoiceCollection().drop() ;
 	}
 	
+	/**
+	 * @return The queue of movies whose match is decided and are ready to be renamed.
+	 */
 	public MongoCollection< JobRecord_MadeMovieChoice > getAction_MadeMovieChoiceCollection()
 	{	
 		log.fine( "Getting action_MadeMovieChoice" ) ;
@@ -315,7 +412,7 @@ public class MoviesAndShowsMongoDB
 
 	/**
 	 * Read all FFmpegProbeResults from the database and return them in a map keyed by the long path to the document.
-	 * @return
+	 * @return A non-null map, although it may be empty.
 	 */
 	public Map< String, FFmpeg_ProbeResult > loadProbeInfoMap()
 	{

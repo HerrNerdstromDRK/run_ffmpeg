@@ -9,28 +9,55 @@ import java.util.logging.Logger;
 
 import com.mongodb.client.MongoCollection;
 
+/**
+ * Movie choice stage: adds the {tmdb-...} tag to a movie's folder and to the files inside it that share its name.
+ *
+ * <p>Supported workflow: movie choice (last stage).</p>
+ * <pre>
+ * Input queue:  action_mademoviechoice, filled by
+ *                 UpdateNamesWithTMDB when an IMDB id identifies the movie exactly, and by
+ *                 the movie_choice web app once the user has picked from several possible movies
+ * Output queue: none
+ * </pre>
+ *
+ * <p>Example: "Mr. Deeds (2002)\Mr. Deeds (2002).en.srt" becomes
+ *  "Mr. Deeds (2002) {tmdb-2022}\Mr. Deeds (2002) {tmdb-2022}.en.srt".</p>
+ *
+ * <p>Nothing is ever overwritten or deleted: a rename whose target already exists fails and is logged.</p>
+ */
 public class WorkflowStageThread_MadeMovieChoice extends WorkflowStageThread
 {
-	/// The createSRTWithOCRCollection is the collection of file names with paths to OCR.
+	/// The queue of movies whose TMDB id has been decided.
 	protected transient MongoCollection< JobRecord_MadeMovieChoice > madeMovieChoiceCollection = null ;
 
+	/**
+	 * @param threadName Name to use in log messages.
+	 * @param log Logger to share.
+	 * @param common Shared helper object.
+	 * @param masMDB Shared database connection.
+	 */
 	public WorkflowStageThread_MadeMovieChoice( final String threadName, Logger log, Common common, MoviesAndShowsMongoDB masMDB )
 	{
 		super( threadName, log, common, masMDB ) ;
 		initObject() ;
 	}
 
+	/**
+	 * Connect to the movie choice job queue.
+	 */
 	private void initObject()
 	{
 		madeMovieChoiceCollection = masMDB.getAction_MadeMovieChoiceCollection() ;
 	}
 
 	/**
-	 * Override this method. This method performs the work intended for subclass instances of this class.
-	 * @return true if work completed false if no work completed.
+	 * Take one decided movie from the queue and rename its files and folder.
+	 * @return true if a movie was handled, including one that already had its tag or whose rename failed; false if the
+	 *  queue was empty or the folder does not exist.
 	 */
 	public boolean doAction()
 	{
+		// Find and remove in one atomic step, so no other thread or computer can take the same job.
 		final JobRecord_MadeMovieChoice madeMovieChoiceRecord = madeMovieChoiceCollection.findOneAndDelete( null ) ;
 		if( null == madeMovieChoiceRecord )
 		{
@@ -63,12 +90,14 @@ public class WorkflowStageThread_MadeMovieChoice extends WorkflowStageThread
 		final Long tmdbID = madeMovieChoiceRecord.getTmdbID() ;
 		dnp.setTmdbInfo( Long.toString( tmdbID ) ) ;
 		dnp.setHasTmdbInfo( true ) ;
+		// The name is rebuilt from the parts that DirectoryNamePattern recognized, in a fixed order. Anything it did not
+		// recognize is missing from the new name.
 		final String newDirectoryName = dnp.getDirectoryName() ;
 		log.info( "newDirectoryName: " + newDirectoryName ) ;
 		
 		// Replace all files in the directory that match the show or movie name with the updated name, then
 		// change the name of the directory itself.
-		// 		final Path oldTargetDirectoryPath = Paths.get( common.addPathSeparatorIfNecessary( inputDirectoryFile.getParentFile() ) 
+		// Rename the files first, while their current path is still valid.
 		final Path oldTargetDirectoryPath = Paths.get( inputDirectoryFile.getAbsolutePath() ) ;
 
 		// Find the matching files. It needs to be against the most specific name possible so I avoid catching similar files.
@@ -92,10 +121,12 @@ public class WorkflowStageThread_MadeMovieChoice extends WorkflowStageThread
 			{
 				try
 				{
+					// No REPLACE_EXISTING, so this throws rather than overwrite another file.
 					Files.move( matchingFile.toPath(), newFilePath ) ;
 				}
 				catch( Exception theException )
 				{
+					// Keep going: the remaining files and the folder are still renamed, so check the log for files left behind.
 					log.warning( "Error renaming file: " + theException.toString() ) ;
 				}
 			}			
@@ -125,6 +156,9 @@ public class WorkflowStageThread_MadeMovieChoice extends WorkflowStageThread
 		return true ;
 	}
 
+	/**
+	 * @return The number of movies waiting to be renamed.
+	 */
 	@Override
 	public String getUpdateString()
 	{

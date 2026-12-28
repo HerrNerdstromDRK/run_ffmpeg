@@ -97,13 +97,15 @@ public class Common
 	private String pathToFFMPEG = null ;
 	private String pathToFFPROBE = null ;
 	private String pathToSubtitleEdit = null ;
-	private String pathToWhisperX = null ;
 	private String pathToLlamaCPPServer = "C:\\AI Models\\LLM\\llama\\llama-server.exe" ;
 	private String pathToSeconv = "C:\\AI Models\\LLM\\subtitleedit\\src\\seconv\\bin\\Debug\\net10.0\\seconv.exe" ;
+	/// whisper.cpp speech recognition: the program, its speech model, and the model that finds where the speech is.
+	private String pathToWhisperCPP = "C:\\AI Models\\LLM\\whisper.cpp\\bin\\whisper-cli.exe" ;
+	private String pathToWhisperCPPModel = "C:\\AI Models\\LLM\\whisper.cpp\\models\\ggml-large-v3.bin" ;
+	private String pathToWhisperCPPVADModel = "C:\\AI Models\\LLM\\whisper.cpp\\models\\ggml-silero-v6.2.0.bin" ;
 
-	/// Configuration for python virtual environment
+	/// The network name of this computer.
 	private String localHostName = "" ;
-	private String pathToVirtualEnvironment = "" ;
 
 	/// The replacement file name for correlated files that are missing. This is for
 	/// user interface reporting via the web interface.
@@ -210,10 +212,6 @@ public class Common
 		{
 			log.warning( "Unable to find local host name: " + theException.toString() ) ;
 		}
-
-//		setPathToVirtualEnvironment( getPathToMediaFolderBase() + "\\python_virtual_whisperx" ) ;
-		setPathToVirtualEnvironment( getPathToMediaFolderBase() + "\\python_virtual_" + getLocalHostName() ) ;
-		setPathToWhisperX( getPathToVirtualEnvironment() + "\\Scripts\\whisperx.exe" ) ;		
 	}
 
 	/**
@@ -269,7 +267,7 @@ public class Common
 			final ProcessBuilder theProcessBuilder = new ProcessBuilder( theCommand.build().toArray( new String[ 1 ] ) ) ;
 			theProcessBuilder.redirectErrorStream( true ) ;
 			
-			// Set encoding charmap for outputs. Testing or whisperX use.
+			// Set encoding charmap for outputs. Only affects Python programs.
 			Map< String, String > environment = theProcessBuilder.environment() ;
 			environment.put( "PYTHONUTF8", "1" ) ;
 			environment.put( "PYTHONIOENCODING",  "utf-8" ) ;
@@ -316,79 +314,32 @@ public class Common
 	}
 
 	/**
-	 * Extract all audio from the inputFile and place it, as a file, at outputFile.
-	 * @param inputFile
-	 * @param outputFile
-	 * @return
+	 * Extract one audio stream from a media file as a 16 kHz, 16-bit, mono .wav file, the format used for speech recognition.
+	 * @param inputFile The media file. Only read.
+	 * @param outputFile The .wav file to write. Overwritten if it exists.
+	 * @param streamIndex The index of the audio stream within the whole file, as reported by ffprobe.
+	 * @return true if ffmpeg succeeded, or in test mode.
 	 */
-	public boolean extractAudioFromAVFile( final File inputFile, final File outputFile )
-	{
-		return extractAudioFromAVFile( inputFile, outputFile, 0, 0, 0, -1, -1, -1 ) ;
-	}
-
-	/**
-	 * Extract the audio from a given media inputFile and place it at the outputFile with given start and duration.
-	 * Passing negative values for the durations will result in the entire audio stream being extracted.
-	 * @param inputFile
-	 * @param outputFile
-	 * @param startHours
-	 * @param startMinutes
-	 * @param startSeconds
-	 * @param endHours
-	 * @param endMinutes
-	 * @param endSeconds
-	 * @return
-	 */
-	public boolean extractAudioFromAVFile( final File inputFile, final File outputFile,
-			final int startHours, final int startMinutes, final int startSeconds,
-			final int durationHours, final int durationMinutes, final int durationSeconds )
+	public boolean extractAudioStreamFromAVFile( final File inputFile, final File outputFile, final int streamIndex )
 	{
 		assert( inputFile != null ) ;
 		assert( outputFile != null ) ;
 
-		// Extract just the audio
-		// The new versions of OpenAI transcription only support mp3, mp4, mpeg, mpga, m4a, wav, and webm
-		// For now, let's use .wav
 		ImmutableList.Builder< String > ffmpegCommand = new ImmutableList.Builder< String >() ;
-
-		// Setup ffmpeg basic options
 		ffmpegCommand.add( getPathToFFmpeg() ) ;
-
-		// Overwrite existing files
-		ffmpegCommand.add( "-y" ) ;
-
-		// Not exactly sure what these do but it seems to help reduce errors on some files.
-		//			ffmpegCommand.add( "-analyzeduration", Common.getAnalyzeDurationString() ) ;
-		//			ffmpegCommand.add( "-probesize", Common.getProbeSizeString() ) ;
-
-		// Include source file
+		ffmpegCommand.add( "-y" ) ; // overwrite
 		ffmpegCommand.add( "-i", inputFile.getAbsolutePath() ) ;
-
-		if( (durationHours != -1) && (durationMinutes != -1) && (durationSeconds != -1) )
-		{
-			final String startTime = String.format( "%02d:%02d:%02d", startHours, startMinutes, startSeconds ) ;
-			final String duration = String.format( "%02d:%02d:%02d", durationHours, durationMinutes, durationSeconds ) ;
-
-			ffmpegCommand.add( "-ss", startTime ) ; // start time
-			ffmpegCommand.add( "-t", duration ) ; // duration
-		}
-		ffmpegCommand.add( "-vn" ) ; // disable video
-		ffmpegCommand.add( "-sn" ) ; // disable subtitles
-		ffmpegCommand.add( "-dn" ) ; // disable data
+		ffmpegCommand.add( "-map", "0:" + streamIndex ) ;
+		// A .wav file has no timestamps. If the audio starts late or has gaps, fill them with silence; otherwise every
+		// subtitle after that point would appear too early.
+		ffmpegCommand.add( "-af", "aresample=async=1:first_pts=0" ) ;
 		ffmpegCommand.add( "-acodec", "pcm_s16le" ) ;
 		ffmpegCommand.add( "-ar", "16000" ) ;
 		ffmpegCommand.add( "-ac", "1" ) ;
-		ffmpegCommand.add( "-y" ) ; // overwrite
 		ffmpegCommand.add( outputFile.getAbsolutePath() ) ;
 
-		log.info( toStringForCommandExecution( ffmpegCommand.build() ) ) ;
-		// Only execute the conversion if testMode is false
-		boolean executeSuccess = getTestMode() ? true : executeCommand( ffmpegCommand ) ;
-		if( !executeSuccess )
-		{
-			log.warning( "Error in execute command" ) ;
-		}
-		return executeSuccess ;
+		// executeCommand() does nothing and returns true in test mode.
+		return executeCommand( ffmpegCommand ) ;
 	}
 
 	/**
@@ -1342,10 +1293,6 @@ public class Common
 		return pathToTmpDir ;
 	}
 
-	public String getPathToVirtualEnvironment()
-	{
-		return pathToVirtualEnvironment ;
-	}
 	
 	public static String getPrimaryfileservername()
 	{
@@ -1395,22 +1342,34 @@ public class Common
 		this.pathToSubtitleEdit = pathToSubtitleEdit ;
 	}
 
-	public void setPathToVirtualEnvironment( final String newPath )
+	public String getPathToWhisperCPP()
 	{
-		assert( newPath != null ) ;
-		assert( !newPath.isBlank() ) ;
-		
-		this.pathToVirtualEnvironment = newPath ;
-	}
-	
-	public String getPathToWhisperX()
-	{
-		return pathToWhisperX ;
+		return pathToWhisperCPP ;
 	}
 
-	public void setPathToWhisperX( final String pathToWhisperX )
+	public void setPathToWhisperCPP( final String pathToWhisperCPP )
 	{
-		this.pathToWhisperX = pathToWhisperX ;
+		this.pathToWhisperCPP = pathToWhisperCPP ;
+	}
+
+	public String getPathToWhisperCPPModel()
+	{
+		return pathToWhisperCPPModel ;
+	}
+
+	public void setPathToWhisperCPPModel( final String pathToWhisperCPPModel )
+	{
+		this.pathToWhisperCPPModel = pathToWhisperCPPModel ;
+	}
+
+	public String getPathToWhisperCPPVADModel()
+	{
+		return pathToWhisperCPPVADModel ;
+	}
+
+	public void setPathToWhisperCPPVADModel( final String pathToWhisperCPPVADModel )
+	{
+		this.pathToWhisperCPPVADModel = pathToWhisperCPPVADModel ;
 	}
 
 	public void setTestMode( boolean newValue )
