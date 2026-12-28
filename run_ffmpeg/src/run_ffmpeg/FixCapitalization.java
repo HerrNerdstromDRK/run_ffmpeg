@@ -86,16 +86,43 @@ public class FixCapitalization
 				+ extensionString ;
 		final File newFile = new File( inputFile.getParentFile(), newFileName ) ;
 
-		// Since Windows will reject a rename based on capitalization alone, rename the inputFile to a temp file
-		// then back to the original destination.
-		final File tmpDirFile = new File( Common.getPathToTmpDir() ) ;
-		final File tmpFile = new File( tmpDirFile, newFileName ) ;
+		// Since Windows will reject a rename based on capitalization alone, rename the inputFile to a temp name
+		// then to the final name. The temp file is in the same directory, so both steps are plain renames
+		// on the same volume (a temp file on another drive made renameTo() fail silently).
+		final File tmpFile = new File( inputFile.getParentFile(), newFileName + ".capitalize_tmp" ) ;
 
 		log.info( "Renaming: " + inputFile.getAbsolutePath() + " -> " + newFile.getAbsolutePath() ) ;
 		if( !common.getTestMode() )
 		{
-			inputFile.renameTo( tmpFile ) ;
-			tmpFile.renameTo( newFile ) ;
+			try
+			{
+				Common.moveWithoutOverwrite( inputFile.toPath(), tmpFile.toPath() ) ;
+			}
+			catch( Exception theException )
+			{
+				log.warning( "Unable to rename " + inputFile.getAbsolutePath() + " -> " + tmpFile.getAbsolutePath()
+					+ ": " + theException.toString() ) ;
+				return 0 ;
+			}
+			try
+			{
+				Common.moveWithoutOverwrite( tmpFile.toPath(), newFile.toPath() ) ;
+			}
+			catch( Exception theException )
+			{
+				log.warning( "Unable to rename " + tmpFile.getAbsolutePath() + " -> " + newFile.getAbsolutePath()
+					+ ": " + theException.toString() + "; restoring original name" ) ;
+				try
+				{
+					Common.moveWithoutOverwrite( tmpFile.toPath(), inputFile.toPath() ) ;
+				}
+				catch( Exception restoreException )
+				{
+					log.severe( "Unable to restore " + inputFile.getAbsolutePath() + "; the file is at "
+						+ tmpFile.getAbsolutePath() + ": " + restoreException.toString() ) ;
+				}
+				return 0 ;
+			}
 		} // if( testMode )
 
 		return 1 ;

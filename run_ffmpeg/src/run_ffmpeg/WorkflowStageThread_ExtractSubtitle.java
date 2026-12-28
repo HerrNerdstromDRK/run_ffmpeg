@@ -290,15 +290,10 @@ public class WorkflowStageThread_ExtractSubtitle extends WorkflowStageThread
 		// If subTitleExtractionOptionsString is empty, then no usable subtitle streams were found
 		if( subTitleExtractionOptionsString.build().isEmpty() )
 		{
-			// No usable streams found
-			
-			// Just add the mkv file to the OCR queue for seconv to extract and OCR
-			log.info( "Adding MKV file to OCR" ) ;
-			addToDatabase_OCR( inputFile ) ;
-			
-			
-			
-			
+			// No usable streams found, so there is nothing to extract and nothing to OCR.
+			// Never add the video file itself to the OCR queue: that queue is for extracted .sup files only.
+			log.info( "No extractable subtitle streams, skipping file: " + inputFile.getAbsolutePath() ) ;
+
 			// Extract the first audio stream as a wav file and schedule a whisperX transcription of it.
 //			log.info( " Extracting audio for file " + inputFile.getAbsolutePath() ) ;
 //

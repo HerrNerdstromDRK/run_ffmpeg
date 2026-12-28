@@ -1,9 +1,7 @@
 package run_ffmpeg;
 
 import java.io.File;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
@@ -134,7 +132,7 @@ public class RenameMovieEditions
 					// Rename the files
 					try
 					{
-						Files.move( curlyFilePath, newPath, StandardCopyOption.REPLACE_EXISTING ) ;
+						Common.moveWithoutOverwrite( curlyFilePath, newPath ) ;
 					}
 					catch( Exception theException )
 					{
@@ -215,7 +213,7 @@ public class RenameMovieEditions
 			{
 				if( !common.getTestMode() )
 				{
-					Files.move( origPath, newDirectoryPath, StandardCopyOption.REPLACE_EXISTING ) ;
+					Common.moveWithoutOverwrite( origPath, newDirectoryPath ) ;
 				}
 			}
 			catch( Exception theException )
@@ -345,7 +343,7 @@ public class RenameMovieEditions
 						{
 							newDirectoryFile.mkdir() ;
 						}
-						Files.move( origFilePath, newFilePath, StandardCopyOption.REPLACE_EXISTING ) ;
+						Common.moveWithoutOverwrite( origFilePath, newFilePath ) ;
 					}
 					catch( Exception theException )
 					{

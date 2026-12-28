@@ -81,8 +81,9 @@ public class WorkflowStageThread_MadeMovieChoice extends WorkflowStageThread
 			// Replace the old name with the new name
 			// The intent here is to keep all of the suffixes (.en.srt, .en.8.srt, .mkv, .mp4, etc.) and replace everything in the
 			//  filename leading up to the extension.
-			final int firstDotIndex = oldFileName.indexOf( '.' ) ;
-			final String extensions = oldFileName.substring( firstDotIndex ) ;
+			// Every matching file starts with the old directory name, so strip exactly that prefix.
+			// (Splitting at the first '.' broke titles that contain a dot, such as "Mr. Deeds (2002)".)
+			final String extensions = oldFileName.substring( inputDirectoryFile.getName().length() ) ;
 			final String newFileName = newDirectoryName + extensions ;
 			Path newFilePath = oldTargetDirectoryPath.resolve( newFileName ) ;
 			

@@ -1,9 +1,7 @@
 package run_ffmpeg;
 
 import java.io.File;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -325,7 +323,7 @@ public class FixTVShowNaming
 					{
 						try
 						{
-							Files.move( inputFilePath, newFile.toPath(), StandardCopyOption.REPLACE_EXISTING );
+							Common.moveWithoutOverwrite( inputFilePath, newFile.toPath() ) ;
 						}
 						catch( Exception theException )
 						{

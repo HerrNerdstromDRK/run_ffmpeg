@@ -104,6 +104,9 @@ public class ProbeDirectories extends run_ffmpegControllerThreadTemplate< ProbeD
 		loadProbeInfoDatabase() ;
 
 		// Retrieve all of the files to probe.
+		// Only folders that were found and listed successfully are safe to use for the missing-files check below:
+		//  if the share is offline, the listing comes back empty and every record would look "missing".
+		List< String > foldersSafeToCheck = new ArrayList< String >() ;
 		for( String folderToProbe : foldersToProbe )
 		{
 			if( !shouldKeepRunning() )
@@ -114,8 +117,21 @@ public class ProbeDirectories extends run_ffmpegControllerThreadTemplate< ProbeD
 			}
 			log.info( "Loading files from " + folderToProbe + "..." ) ;
 
+			if( !new File( folderToProbe ).isDirectory() )
+			{
+				log.warning( "Folder not found (share offline?), skipping it and its missing-files check: " + folderToProbe ) ;
+				continue ;
+			}
 			final List< File > filesToProbeInThisFolder = common.getFilesInDirectoryByExtension( folderToProbe, extensionsToProbe ) ;
 			filesToProbe.addAll( filesToProbeInThisFolder ) ;
+			if( filesToProbeInThisFolder.isEmpty() )
+			{
+				log.warning( "No files found in " + folderToProbe + "; skipping its missing-files check" ) ;
+			}
+			else
+			{
+				foldersSafeToCheck.add( folderToProbe ) ;
+			}
 
 			log.info( "Probing " + filesToProbeInThisFolder.size() + " file(s) in folder " + folderToProbe ) ;
 
@@ -139,7 +155,7 @@ public class ProbeDirectories extends run_ffmpegControllerThreadTemplate< ProbeD
 			final long startTime = System.nanoTime() ;
 			log.info( getName() + " Checking for missing files" ) ;
 
-			checkForMissingFiles( filesToProbe ) ;
+			checkForMissingFiles( filesToProbe, foldersSafeToCheck ) ;
 
 			final long endTime = System.nanoTime() ;
 			log.info( getName() + " Finished checking for missing files " + foldersToProbe.toString()
@@ -339,11 +355,32 @@ public class ProbeDirectories extends run_ffmpegControllerThreadTemplate< ProbeD
 	}
 
 	/**
-	 * Check all existing probeInfo records against files in the file system. Remove
+	 * Check existing probeInfo records against files in the file system. Remove
 	 * any database entries that do not correlate to files that exist.
+	 * Only records located under one of scannedFolders are considered, so records for folders that were
+	 * not scanned (offline share, early stop, or a test run of a single folder) are never deleted.
+	 * @param foundFiles All files found while scanning scannedFolders.
+	 * @param scannedFolders The folders that were listed completely and successfully.
 	 */
-	protected void checkForMissingFiles( final List< File > foundFiles )
+	protected void checkForMissingFiles( final List< File > foundFiles, final List< String > scannedFolders )
 	{
+		if( scannedFolders.isEmpty() )
+		{
+			log.warning( getName() + " No folders were scanned successfully; skipping the missing-files check" ) ;
+			return ;
+		}
+		// Build lower-case path prefixes, each ending in a separator, for case-insensitive (Windows) matching.
+		List< String > scannedPrefixes = new ArrayList< String >() ;
+		for( String scannedFolder : scannedFolders )
+		{
+			String prefix = new File( scannedFolder ).getAbsolutePath().toLowerCase() ;
+			if( !prefix.endsWith( File.separator ) )
+			{
+				prefix += File.separator ;
+			}
+			scannedPrefixes.add( prefix ) ;
+		}
+
 		log.info( getName() + " Found " + foundFiles.size() + " file(s)" ) ;
 
 		// Need to walk through the probeInfoMap and check if each entry corresponds to an active file.
@@ -368,6 +405,13 @@ public class ProbeDirectories extends run_ffmpegControllerThreadTemplate< ProbeD
 
 			final String absolutePath = entry.getKey() ;
 			final FFmpeg_ProbeResult theProbeResult = entry.getValue() ;
+
+			// Skip records outside the folders that were actually scanned.
+			final String lowerCasePath = absolutePath.toLowerCase() ;
+			if( scannedPrefixes.stream().noneMatch( lowerCasePath::startsWith ) )
+			{
+				continue ;
+			}
 
 			// Find the file in the fileSystemMap
 			final File theFile = fileSystemMap.get( absolutePath ) ;

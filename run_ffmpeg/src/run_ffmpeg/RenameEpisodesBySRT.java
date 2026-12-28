@@ -291,12 +291,25 @@ public class RenameEpisodesBySRT
 			log.info( "Rename: " + mkvFile.getAbsolutePath() + " -> " + newMKVFile.getAbsolutePath() ) ;
 			if( !common.getTestMode() )
 			{
-				mkvFile.renameTo( newMKVFile ) ;
+				try
+				{
+					// Never overwrite: two files can match the same episode.
+					Common.moveWithoutOverwrite( mkvFile.toPath(), newMKVFile.toPath() ) ;
+				}
+				catch( Exception theException )
+				{
+					// Leave the srt files alone so they stay paired with the (unrenamed) mkv file.
+					log.warning( "Unable to rename " + mkvFile.getAbsolutePath() + " -> " + newMKVFile.getAbsolutePath()
+						+ "; skipping its srt files: " + theException.toString() ) ;
+					continue ;
+				}
 			}
 
 			// Rename the srt files associated with the original mkv file.
+			// Quote the base name: titles often contain regex characters such as ( ) [ ] { }.
+			final String mkvBaseName = mkvFile.getName().substring( 0, mkvFile.getName().length() - ".mkv".length() ) ;
 			final List< File > srtFilesMatchingInputMKVFile = common.getFilesInDirectoryByRegex(
-					seasonDirectory, mkvFile.getName().replace( ".mkv", ".*\\.srt" ) ) ;
+					seasonDirectory, "^" + Pattern.quote( mkvBaseName ) + ".*\\.srt$" ) ;
 			renameSRTFilesWithNewBasename( srtFilesMatchingInputMKVFile, episodeBaseName ) ;
 		}
 	} // performMatching()
@@ -713,7 +726,15 @@ public class RenameEpisodesBySRT
 			log.info( "Rename: " + srtFile.getAbsolutePath() + " -> " + srtOutputFile.getAbsolutePath() ) ;
 			if( !common.getTestMode() )
 			{
-				srtFile.renameTo( srtOutputFile ) ;
+				try
+				{
+					Common.moveWithoutOverwrite( srtFile.toPath(), srtOutputFile.toPath() ) ;
+				}
+				catch( Exception theException )
+				{
+					log.warning( "Unable to rename " + srtFile.getAbsolutePath() + " -> " + srtOutputFile.getAbsolutePath()
+						+ ": " + theException.toString() ) ;
+				}
 			}
 		}
 	}

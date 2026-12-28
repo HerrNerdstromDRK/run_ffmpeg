@@ -156,28 +156,32 @@ public class TranscodeCommon
 		// Finally, copy the remaining streams as aac into the output, offset by one stream
 //		for( int inputStreamNumber = 0, outputStreamNumber = 0 ; inputStreamNumber < inputFile.getNumAudioStreams() ;
 //				++inputStreamNumber, ++outputStreamNumber )
-		int audioInputStreamNumber = 0 ;
+		// Map each selected stream by its global stream index ("0:<index>"). A running counter ("0:a:0", "0:a:1", ...)
+		// picks the wrong tracks whenever the selected streams are not the first N audio streams.
+		boolean isFirstAudioStream = true ;
 		int outputStreamNumber = 0 ;
 		for( FFmpeg_Stream theAudioStream : audioStreamsToTranscode )
 		{
-			audioTranscodeOptions.add( "-map", "0:a:" + audioInputStreamNumber ) ;
+			final String inputStreamSpecifier = "0:" + theAudioStream.index ;
+			audioTranscodeOptions.add( "-map", inputStreamSpecifier ) ;
 			audioTranscodeOptions.add( "-c:a:" + outputStreamNumber, audioTranscodeLibrary ) ;
 			audioTranscodeOptions.add( "-metadata:s:a:" + outputStreamNumber,
 					"title=" + theAudioStream.getTagByName( "title" ) ) ;
 			++outputStreamNumber ;
 			
-			if( (0 == audioInputStreamNumber) && addAudioStereoStream )
+			if( isFirstAudioStream && addAudioStereoStream )
 			{
-				// First audio stream (highest quality) and we need to add a stereo stream.
-				// Copy the first (#0) audio stream into stream #1 as stereo (-ac 2)
-				audioTranscodeOptions.add( "-map", "0:a:" + audioInputStreamNumber ) ;
+				// First selected audio stream (highest quality) and we need to add a stereo stream.
+				// Copy it into the next output stream as stereo (-ac 2)
+				audioTranscodeOptions.add( "-map", inputStreamSpecifier ) ;
+				// -ac applies to the output stream just added.
+				audioTranscodeOptions.add( "-ac:a:" + outputStreamNumber, "2" ) ;
 				audioTranscodeOptions.add( "-c:a:" + outputStreamNumber, audioTranscodeLibrary ) ;
-				audioTranscodeOptions.add( "-ac", "2" ) ;
 				audioTranscodeOptions.add( "-metadata:s:a:"  + outputStreamNumber, "title=Stereo" ) ;
 				// Skip one output stream number
 				++outputStreamNumber ;
 			}
-			++audioInputStreamNumber ;
+			isFirstAudioStream = false ;
 		}
 		return audioTranscodeOptions ;
 	}

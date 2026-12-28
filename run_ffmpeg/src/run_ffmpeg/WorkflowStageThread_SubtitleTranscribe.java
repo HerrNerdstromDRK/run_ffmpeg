@@ -63,10 +63,16 @@ public class WorkflowStageThread_SubtitleTranscribe extends WorkflowStageThread
 			// Need to change it to include ".en" in the file name
 			if( srtFileWithWrongName != null )
 			{
-				srtFileWithWrongName.renameTo( srtFile ) ;
-				
-				// Delete the .wav file
-				inputWavFile.delete() ;
+				if( srtFileWithWrongName.renameTo( srtFile ) )
+				{
+					// Delete the .wav file only once the srt file is in place.
+					inputWavFile.delete() ;
+				}
+				else
+				{
+					log.warning( getName() + " Unable to rename " + srtFileWithWrongName.getAbsolutePath() + " -> "
+						+ srtFile.getAbsolutePath() + "; keeping " + inputWavFile.getAbsolutePath() ) ;
+				}
 			}
 		}
 

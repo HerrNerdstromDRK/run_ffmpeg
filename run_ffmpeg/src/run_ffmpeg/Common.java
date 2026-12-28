@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
 import java.nio.file.Files;
@@ -807,6 +808,41 @@ public class Common
 		assert( fileMatchPatternString != null ) ;
 
 		return getFilesInDirectoryByRegex( inputDirectory, Pattern.compile( fileMatchPatternString ) ) ;
+	}
+
+	/**
+	 * Move (rename) a file or directory without ever overwriting a different, existing file.
+	 * Use this instead of Files.move(..., REPLACE_EXISTING) or File.renameTo(), which either destroy
+	 * an existing target or fail silently.
+	 * A move whose target is the same file as the source (for example, a change of capitalization only
+	 * on Windows) is allowed.
+	 * @param source The file or directory to move.
+	 * @param target The new name/location.
+	 * @throws FileAlreadyExistsException if a different file or directory already exists at target.
+	 * @throws IOException if the move fails for any other reason.
+	 */
+	public static void moveWithoutOverwrite( final Path source, final Path target ) throws IOException
+	{
+		if( Files.exists( target ) )
+		{
+			if( Files.isSameFile( source, target ) )
+			{
+				if( source.getFileName().toString().equals( target.getFileName().toString() ) )
+				{
+					// Nothing to do.
+					return ;
+				}
+				// Same file under a different capitalization. Java treats a direct move as a no-op on Windows,
+				// so go through a temporary name in the same directory.
+				final Path tmpPath = source.resolveSibling( source.getFileName().toString() + ".rename_tmp" ) ;
+				Files.move( source, tmpPath ) ;
+				Files.move( tmpPath, target ) ;
+				return ;
+			}
+			throw new FileAlreadyExistsException( target.toString() ) ;
+		}
+		// Without REPLACE_EXISTING, Files.move also throws if the target appears in the meantime.
+		Files.move( source, target ) ;
 	}
 
 	/**

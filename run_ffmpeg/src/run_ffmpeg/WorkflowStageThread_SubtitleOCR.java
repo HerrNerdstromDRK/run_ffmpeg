@@ -42,6 +42,14 @@ public class WorkflowStageThread_SubtitleOCR extends WorkflowStageThread
 
 		final String fileNameWithPathToOCR = ocrJobRecord.getFileNameWithPath() ;
 		final File fileToOCR = new File( fileNameWithPathToOCR ) ;
+		if( !fileNameWithPathToOCR.toLowerCase().endsWith( ".sup" ) )
+		{
+			// This stage deletes its input file when done, so it must only ever handle extracted .sup files.
+			// Drop anything else (such as a video file) without touching it.
+			log.warning( getName() + " Ignoring OCR job that is not a .sup file: " + fileToOCR.getAbsolutePath() ) ;
+			setWorkInProgress( false ) ;
+			return false ;
+		}
 		if( !fileToOCR.exists() )
 		{
 			log.warning( "fileToOCR does not exist: " + fileToOCR.getAbsolutePath() ) ;
@@ -80,34 +88,35 @@ public class WorkflowStageThread_SubtitleOCR extends WorkflowStageThread
 
 		// Reset the output file and check if it now exists as a result of conducting an OCR.
 		outputFile = new File( outputFileName ) ;
+		if( !commandSuccess )
+		{
+			// seconv failed (for example, llama-server was not reachable). Keep the .sup file so the OCR
+			// can be retried; the job itself is not re-queued, by design.
+			log.warning( getName() + " OCR failed for input file: " + fileToOCR.getAbsolutePath() + "; keeping input file" ) ;
+			setWorkInProgress( false ) ;
+			return false ;
+		}
 		if( !outputFile.exists() )
 		{
-			log.warning( getName() + " Output file does not exist: " + outputFile.getAbsolutePath() ) ;
-			commandSuccess = false ;
+			// seconv reported success but wrote nothing. Treat as a failure and keep the input file.
+			log.warning( getName() + " Output file does not exist: " + outputFile.getAbsolutePath() + "; keeping input file" ) ;
+			setWorkInProgress( false ) ;
+			return false ;
 		}
 
 		if( outputFile.length() < 10 )
 		{
-			// Output file is too small
-			// Build a small srt file so we won't try to create another SRT file in the future.
+			// seconv succeeded but the output is essentially empty (no recognizable text).
+			// Write a small marker srt file so we won't try to OCR this file again in the future.
 			log.info( getName() + " Output file too small: " + outputFile.getAbsolutePath() + "; creating empty srt file" ) ;
 
 			SRTFileUtils srtFileUtils = new SRTFileUtils( log, common ) ;
 			srtFileUtils.writeEmptySRTFile( outputFile ) ;
-
-			commandSuccess = true ;
 		}
 
-		if( !commandSuccess )
-		{
-			log.warning( getName() + " OCR failed for input file: " + fileToOCR.getAbsolutePath() ) ;
-		}
-
-		if( fileToOCR.getAbsolutePath().endsWith( ".sup" ) )
-		{
-			// Only delete the output file if it was a sup file
-			fileToOCR.delete() ;
-		}
+		// OCR succeeded: the .sup file is no longer needed.
+		// The check at the top of this method guarantees that fileToOCR is a .sup file.
+		fileToOCR.delete() ;
 
 		setWorkInProgress( false ) ;
 		return commandSuccess ;
